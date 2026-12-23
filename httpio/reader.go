@@ -79,6 +79,11 @@ func (w *waitReadCloser) Close() error {
 }
 
 func ReaderParamDecoder() (http.HandlerFunc, jsonrpc.ServerOption) {
+	hnd, dec, _ := newReaderParamDecoder()
+	return hnd, dec
+}
+
+func newReaderParamDecoder() (http.HandlerFunc, jsonrpc.ServerOption, func() int) {
 	var readersLk sync.Mutex
 	readers := map[uuid.UUID]chan *waitReadCloser{}
 
@@ -106,6 +111,11 @@ func ReaderParamDecoder() (http.HandlerFunc, jsonrpc.ServerOption) {
 		select {
 		case ch <- wr:
 		case <-req.Context().Done():
+			readersLk.Lock()
+			if readers[u] == ch {
+				delete(readers, u)
+			}
+			readersLk.Unlock()
 			log.Errorf("context error in reader stream handler (1): %v", req.Context().Err())
 			resp.WriteHeader(500)
 			return
@@ -143,11 +153,27 @@ func ReaderParamDecoder() (http.HandlerFunc, jsonrpc.ServerOption) {
 
 		select {
 		case wr := <-ch:
+			readersLk.Lock()
+			if readers[u] == ch {
+				delete(readers, u)
+			}
+			readersLk.Unlock()
 			return reflect.ValueOf(wr), nil
 		case <-ctx.Done():
+			readersLk.Lock()
+			if readers[u] == ch {
+				delete(readers, u)
+			}
+			readersLk.Unlock()
 			return reflect.Value{}, ctx.Err()
 		}
 	})
 
-	return hnd, dec
+	count := func() int {
+		readersLk.Lock()
+		defer readersLk.Unlock()
+		return len(readers)
+	}
+
+	return hnd, dec, count
 }
